@@ -109,4 +109,23 @@ describe("Selector filtering", () => {
     await user.click(toggle);
     await waitFor(() => expect(visibleCount()).toBe(claimed));
   });
+
+  it("keeps None and Unknown manufacturer selections through URL navigation", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await user.click(screen.getByRole("button", { name: /All manufacturers/ }));
+    await user.click(screen.getByRole("button", { name: "None" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /None selected/ })).toBeInTheDocument();
+      expect(visibleCount()).toBe(0);
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: /Unknown/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Unknown" })).toBeInTheDocument();
+      expect(visibleCount()).toBeGreaterThan(0);
+      expect(visibleCount()).toBeLessThan(totalCount());
+    });
+  });
 });

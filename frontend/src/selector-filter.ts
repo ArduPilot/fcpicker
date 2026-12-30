@@ -328,7 +328,10 @@ export function filtersToParams(f: Filters): URLSearchParams {
     }
     if (Array.isArray(value)) {
       // manufacturers is string[] | null; null (the default) means "all ticked".
-      if (value.length) params.set(key, value.join(","));
+      // An absent parameter is "all"; a present empty parameter is "none".
+      // The empty manufacturer key ("Unknown") needs its own token. Keys are
+      // normalized to letters, digits and spaces, so "~" cannot collide.
+      params.set(key, value.map((item) => item === "" ? "~" : item).join(","));
       continue;
     }
     params.set(key, String(value));
@@ -352,7 +355,7 @@ export function filtersFromParams(params: URLSearchParams): Filters {
     } else if (def === null) {
       // Either a numeric bound (aiWeightMin…) or the manufacturer list.
       if (key === "manufacturers") {
-        out[key] = raw ? raw.split(",").filter(Boolean) : null;
+        out[key] = raw ? raw.split(",").filter(Boolean).map((item) => item === "~" ? "" : item) : [];
       } else {
         const n = Number(raw);
         if (Number.isFinite(n)) out[key] = n;

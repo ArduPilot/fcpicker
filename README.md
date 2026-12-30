@@ -1,5 +1,7 @@
 # fcPicker
 
+[Visit fcPicker](https://fcpicker.pebnum.com/)
+
 A site that helps UAV builders pick the best flight controller (autopilot) board
 for their build. Initial dataset is every ArduPilot-supported board, parsed
 straight from the firmware's `hwdef` files. Schema is designed so PX4 / INAV /
@@ -56,7 +58,7 @@ fcpicker/
 │   └── requirements.txt
 ├── data/
 │   ├── boards/<slug>.json   # source of truth, one per board, committed
-│   └── fcpicker.sqlite      # generated, gitignored
+│   └── fcpicker.sqlite      # generated, committed
 ├── frontend/
 │   ├── public/boards.json   # bundled, committed (so Cloudflare can build)
 │   └── src/                 # React + Vite + TypeScript app

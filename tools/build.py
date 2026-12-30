@@ -65,7 +65,8 @@ HWDEF_DIR_URL = (
 # Directory names that are peripherals / nodes / bootloaders, not autopilots.
 PERIPHERAL_PATTERNS = (
     "GPS", "GNSS", "CANNODE", "PMU", "ESC", "Periph", "periph",
-    "Airspeed", "Compass-", "RTK", "ADSB", "TBS-",
+    "Airspeed", "Compass-", "RTK", "ADSB",
+    "TBS-L431",  # not "TBS-": TBS-Colibri-F7 is a flight controller
 )
 
 
@@ -226,6 +227,16 @@ SERIAL_PROTOCOL_NAMES = {
     44: "IRC Tramp", 45: "DDS XRCE", 46: "IMU out", 48: "PPP", 49: "i-BUS telemetry",
     50: "IOMCU",
 }
+# hwdefs mostly write the enum name, and several differ from the label we show
+# ("RCIN" vs "RC input"). Comparing against labels silently dropped them, so 145
+# receiver ports were listed as "None" or "MAVLink2". Only the names whose
+# normalised form differs from the label need an entry.
+SERIAL_PROTOCOL_ENUM = {
+    "mavlink": 1, "gps2": 6, "alexmos": 7, "aerotennausd1": 12, "sbus1": 15,
+    "devotelem": 17, "robotis": 19, "nmeaoutput": 20, "rcin": 23, "efi": 24,
+    "ltmtelem": 25, "hott": 27, "mavlinkhl": 43, "tramp": 44, "imuout": 46,
+    "ibustelem": 49,
+}
 # Paragraph headings that say nothing about a specific port.
 GENERIC_UART_HINTS = {"uarts", "uart", "usarts", "serial", "serial ports", "uart pins",
                       "order of uarts (and usb)", "order of uarts"}
@@ -254,7 +265,10 @@ AUTOBUILD_RE = re.compile(r"^\s*AUTOBUILD_TARGETS\s+(.+)$", re.MULTILINE)
 PHY_RE = re.compile(r"^\s*define\s+BOARD_PHY_ID\b", re.MULTILINE)
 SDMMC_RE = re.compile(r"\bSDMMC\d?_(?:CK|CMD)\b")
 FATFS_RE = re.compile(r"^\s*define\s+HAL_OS_FATFS_IO\s+1\b", re.MULTILINE)
-IOMCU_RE = re.compile(r"^\s*IOMCU_UART\b|^\s*define\s+HAL_WITH_IO_MCU\w*\s+1\b", re.MULTILINE)
+# IOMCU_UART is what ArduPilot's generator keys on. HAL_WITH_IO_MCU_DSHOT and
+# friends are left behind when a variant does `undef IOMCU_UART`, so matching
+# them credited CUAVv5Nano and others with an IOMCU and 8 PWM they do not have.
+IOMCU_RE = re.compile(r"^\s*IOMCU_UART\b|^\s*define\s+HAL_WITH_IO_MCU\s+1\b", re.MULTILINE)
 # Bidirectional DShot: a PWM pin tagged BIDIR, or the IOMCU flag. Boards that
 # only get it via a sibling `<slug>-bdshot` hwdef are recorded separately.
 BDSHOT_RE = re.compile(r"\bPWM\(\d+\)[^\n]*\bBIDIR\b|^\s*define\s+HAL_WITH_IO_MCU_BIDIR_DSHOT\s+1\b", re.MULTILINE)
@@ -269,6 +283,7 @@ SBUS_OUT_RE = re.compile(
     r"^\s*define\s+HAL_GPIO_PIN_SBUS_OUT\b|^\s*PINIO_PIN\s+\S+\s+SBUS_OUT\b|\bSBUS_OUT\b",
     re.MULTILINE,
 )
+SBUS_OUT_UNDEF_RE = re.compile(r"^\s*undef\s+AP_FEATURE_SBUS_OUT\b", re.MULTILINE)
 # ADC channel pin definitions — count distinct ADC pins by their PIN token,
 # across ADC1/ADC2/ADC3.
 ADC_PIN_RE = re.compile(r"^\s*(P[A-K]\d{1,2})\s+\S+\s+ADC[123]\b", re.MULTILINE)
@@ -484,10 +499,14 @@ def _serial_ports(text: str, raw: str) -> list[dict]:
     for m in DEFAULT_SERIAL_PROTOCOL_RE.finditer(text):
         v = m.group(2)
         if v.startswith("SerialProtocol_"):
-            name = v[len("SerialProtocol_"):]
-            num = next((k for k, n in SERIAL_PROTOCOL_NAMES.items()
-                        if n.replace(" ", "").lower() == name.replace("_", "").lower()), None)
+            name = v[len("SerialProtocol_"):].replace("_", "").lower()
+            num = SERIAL_PROTOCOL_ENUM.get(name)
             if num is None:
+                num = next((k for k, n in SERIAL_PROTOCOL_NAMES.items()
+                            if n.replace(" ", "").lower() == name), None)
+            if num is None:
+                print(f"warning: unknown serial protocol {v}; add it to "
+                      "SERIAL_PROTOCOL_ENUM", file=sys.stderr)
                 continue
             v = str(num)
         overrides[int(m.group(1))] = int(v)
@@ -632,9 +651,10 @@ def parse_board(board_dir: Path, platform: str = "chibios") -> ParsedBoard | Non
 
         # If any line uses INSTANCE annotations, that's the authoritative
         # logical-IMU identity. Non-INSTANCE lines on the same board are
-        # inherited fallbacks for older revs — absorb each into the INSTANCE
-        # group it physically overlaps with (shared SPI bus + DEVID or CS
-        # pin); drop the rest so they don't inflate the count.
+        # usually inherited fallbacks for older revs — absorb each into the
+        # INSTANCE group it physically overlaps with (shared SPI bus + DEVID
+        # or CS pin). One that overlaps nothing is its own sensor: hwdefs
+        # annotate only the alternates (AcctonGodwit_GFH7's second IMU).
         if any(r[6] for r in raw):
             instance_keys: dict[str, set[str]] = {}
             for r in raw:
@@ -649,8 +669,7 @@ def parse_board(board_dir: Path, platform: str = "chibios") -> ParsedBoard | Non
                         if r[5] & keys:
                             inst = cand
                             break
-                if inst:
-                    out.append((r[0], r[1], r[2], inst, r[4]))
+                out.append((r[0], r[1], r[2], inst or (min(r[5]) if r[5] else r[3]), r[4]))
             return out
 
         # No INSTANCE annotations — union-find over physical keys.
@@ -723,7 +742,11 @@ def parse_board(board_dir: Path, platform: str = "chibios") -> ParsedBoard | Non
 
     ethernet = bool(PHY_RE.search(text))
     sdcard = bool(FATFS_RE.search(text)) or bool(SDMMC_RE.search(text))
-    sbus_out = bool(SBUS_OUT_RE.search(text))
+    # ArduPilot's generator sets AP_FEATURE_SBUS_OUT for every IOMCU board, so
+    # the hwdef only mentions it to opt out.
+    sbus_out = bool(SBUS_OUT_RE.search(text)) or (
+        iomcu and not SBUS_OUT_UNDEF_RE.search(text)
+    )
     bdshot = bool(BDSHOT_RE.search(text))
     header_note = _header_note(board_dir / "hwdef.dat")
     serial_ports = _serial_ports(text, raw)
@@ -811,6 +834,17 @@ _VARIANT_TOKENS = (
 )
 
 
+# Tokens naming the processor ("f405", "h743", or a bare "405" split off a longer
+# word). Dozens of unrelated vendors build an F405 AIO, so these say nothing
+# about whose board a page describes.
+_MCU_TOKEN_RE = re.compile(r"^(?:stm32)?[fgh]?\d+$")
+
+
+def _is_generic_token(tok: str) -> bool:
+    """True when a token could belong to any vendor's board."""
+    return bool(_MCU_TOKEN_RE.match(tok)) or tok in _VARIANT_TOKENS
+
+
 def _variants_in(norm: str) -> set[str]:
     return {t for t in _VARIANT_TOKENS if t in norm}
 
@@ -896,6 +930,13 @@ def build_docs_map() -> dict[str, tuple[str, list[str], str]]:
     return out
 
 
+# A link into ArduPilot's own hwdef tree: (HAL directory, board directory).
+_HWDEF_LINK_RE = re.compile(
+    r"github\.com/ArduPilot/ardupilot/(?:blob|tree)/master/libraries/"
+    r"(AP_HAL_\w+)/hwdef/([^/]+)"
+)
+
+
 def build_index_url_map() -> dict[str, str]:
     """Map normalized board name → external URL from the autopilots index.
 
@@ -912,6 +953,9 @@ def build_index_url_map() -> dict[str, str]:
         target = target.strip()
         if not target.startswith(("http://", "https://")):
             continue  # internal wiki stem — already covered by build_docs_map
+        hwdef = _HWDEF_LINK_RE.search(target)
+        if hwdef and not (ARDUPILOT_ROOT / "libraries" / hwdef[1] / "hwdef" / hwdef[2]).is_dir():
+            continue  # the index still names a renamed or removed board: a 404
         key = _norm(disp)
         if key:
             out.setdefault(key, target)
@@ -943,7 +987,9 @@ def match_docs_url(
        guard against accidental hits on short tokens.
     4. Meaningful-token overlap: every alphabetic token of length >= 3 in the
        slug must appear (exact or substring) in some wiki token of length
-       >= 3, AND at least 2 such tokens must agree.
+       >= 3, AND at least 2 such tokens must agree, AND at least one of them
+       must identify the product. MCU + form factor alone ("f405" + "aio")
+       linked ACNS, JHEMCU and HGLRC boards to other vendors' pages.
 
     When several wiki pages tie on overlap (e.g. ...kakutef7aio vs
     ...kakutef7mini both contain "kakutef7"), the variant qualifier in the
@@ -1013,15 +1059,16 @@ def match_docs_url(
         if len(wtoks) < 1:
             continue
         hits = 0
+        identified = False
         for st in slug_toks:
             for wt in wtoks:
-                if st == wt:
+                if st == wt or (
+                    len(st) >= 3 and len(wt) >= 3 and (st in wt or wt in st)
+                ):
                     hits += 1
+                    identified = identified or not _is_generic_token(st)
                     break
-                if len(st) >= 3 and len(wt) >= 3 and (st in wt or wt in st):
-                    hits += 1
-                    break
-        if hits < threshold:
+        if hits < threshold or not identified:
             continue
         wiki_specificity = hits / len(wtoks)  # higher = wiki is more focused on these tokens
         ranking = (hits, wiki_specificity, doc, platform)
@@ -1342,6 +1389,18 @@ def main() -> int:
     bundle(boards_dir, FRONTEND_PUBLIC / "boards.json")
 
     img_count = export_hwdef_images(ARDUPILOT_HWDEF, FRONTEND_PUBLIC / "hwdef-images.json")
+
+    # A board renamed or dropped upstream leaves its file behind: this script
+    # only ever writes the boards it parsed. Say so, or the catalog keeps
+    # advertising a target that no longer exists.
+    parsed_slugs = {p.slug for p in parsed}
+    for f in sorted(boards_dir.glob("*.json")):
+        if f.stem in parsed_slugs:
+            continue
+        if (json.loads(f.read_text()).get("manual") or {}).get("discontinued"):
+            continue
+        print(f"warning: {f.stem} is in the catalog but has no upstream hwdef "
+              "(renamed or removed?)", file=sys.stderr)
 
     matched = sum(1 for p in parsed if p.docs_url)
     print(f"Parsed {n_boards} autopilot boards "

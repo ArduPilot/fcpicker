@@ -55,6 +55,16 @@ TIMEOUT = 20
 SLOW_RETRY_TIMEOUT = 45
 # A WAF turning us away says nothing about whether the link works for a person.
 BLOCKED_CODES = {401, 403, 405, 503}
+# Cloudflare's 52x family means "the origin did not answer the proxy", and a
+# host that drops the connection mid-request has at least answered it. Both are
+# often bot filtering: geprc.com (520) and ainstein.ai (dropped) were reported
+# dead week after week, yet each returned 200 to Chromium on the same machine
+# where this script failed (2026-12-22). Retried once, then recorded as
+# inconclusive rather than dead. A DNS
+# failure, a refused connection, a repeated timeout or a 404 is still dead.
+INCONCLUSIVE_CODES = set(range(520, 528))
+DROPPED = "connection dropped (inconclusive)"
+RETRY_DELAY = 3
 
 # GitHub rate-limits unauthenticated requests hard, and a throttled run reports
 # 429s and even sporadic 404s for files that are plainly there — which makes
@@ -108,7 +118,19 @@ def probe(url: str) -> tuple[int | None, str | None]:
     status, err = _probe_once(url)
     if err == "timeout":
         status, err = _probe_once(url, timeout=SLOW_RETRY_TIMEOUT)
+    elif err == DROPPED or status in INCONCLUSIVE_CODES:
+        time.sleep(RETRY_DELAY)
+        status, err = _probe_once(url)
     return status, err
+
+
+def is_inconclusive(status: int | None, err: str | None) -> bool:
+    """The host turned us away; that says nothing about a real visitor."""
+    return (
+        status in BLOCKED_CODES
+        or status in INCONCLUSIVE_CODES
+        or err in (DROPPED, "rate limited (inconclusive)")
+    )
 
 
 def _probe_once(url: str, timeout: int = TIMEOUT) -> tuple[int | None, str | None]:
@@ -168,6 +190,8 @@ def _explain(exc: Exception) -> str:
         ("nodename nor servname", "DNS: no such host"),
         ("timed out", "timeout"),
         ("Connection refused", "connection refused"),
+        ("Connection reset", DROPPED),
+        ("Remote end closed connection", DROPPED),
     ):
         if needle in text:
             return reason
@@ -191,6 +215,7 @@ def main() -> int:
     dead: list[tuple[str, str, str, str]] = []
     blocked: list[tuple[str, str, str, str]] = []
     tls: list[tuple[str, str, str, str]] = []
+    chain: list[tuple[str, str, str, str]] = []
     known: list[tuple[str, str, str, str]] = []
     ok = 0
 
@@ -201,16 +226,20 @@ def main() -> int:
             status, err = fut.result()
             if status and 200 <= status < 400:
                 ok += 1
-            elif status in BLOCKED_CODES:
-                blocked.append((owner, kind, url, f"HTTP {status}"))
-            elif err == "rate limited (inconclusive)":
+            elif is_inconclusive(status, err):
                 # Not a verdict either way; reporting it as dead would be a lie.
-                blocked.append((owner, kind, url, err))
+                blocked.append((owner, kind, url, err or f"HTTP {status}"))
             elif kind.startswith("known-unverified"):
                 known.append((owner, kind, url, err or f"HTTP {status}"))
+            elif err == "TLS: incomplete chain":
+                # The server omits its intermediate certificate. Browsers fetch
+                # the missing link themselves (AIA), so a visitor sees a working
+                # page — which is why this must not escalate to an issue the way
+                # an expired certificate does. Recorded, not raised.
+                chain.append((owner, kind, url, err))
             elif err and err.startswith("TLS:"):
-                # The page is there; the certificate is the problem. That is the
-                # vendor's to fix and shows users a security warning, so it is
+                # The page is there; the certificate is the problem. Expired or
+                # self-signed shows the visitor a security warning, so it is
                 # neither a dead link nor something we can route around.
                 tls.append((owner, kind, url, err))
             else:
@@ -219,6 +248,7 @@ def main() -> int:
     if args.markdown:
         print(f"Checked **{len(targets)}** links: {ok} OK, "
               f"**{len(dead)} dead**, {len(tls)} with TLS problems, "
+              f"{len(chain)} with an incomplete certificate chain, "
               f"{len(blocked)} blocked by the host, "
               f"{len(known)} already recorded as unverified.\n")
         if dead:
@@ -239,6 +269,15 @@ def main() -> int:
             for owner, kind, url, why in sorted(tls):
                 print(f"- `{owner}` ({kind}) — {why} — {url}")
             print()
+        if chain:
+            print(f"<details><summary>Incomplete certificate chain ({len(chain)}) "
+                  "— the page loads for visitors, no action needed</summary>\n")
+            print("The server does not send its intermediate certificate. "
+                  "Browsers fetch it themselves, so the page loads normally; "
+                  "only strict non-browser clients object.\n")
+            for owner, kind, url, why in sorted(chain):
+                print(f"- `{owner}` ({kind}) — {why} — {url}")
+            print("\n</details>\n")
         if known:
             print(f"<details><summary>Already recorded as unverified ({len(known)}) "
                   "— documented in data/manufacturers.json, no action needed</summary>\n")
@@ -253,7 +292,8 @@ def main() -> int:
             print("\n</details>")
     else:
         print(f"Checked {len(targets)} links: {ok} OK, {len(dead)} dead, "
-              f"{len(tls)} TLS problems, {len(blocked)} blocked by the host, "
+              f"{len(tls)} TLS problems, {len(chain)} incomplete chains, "
+              f"{len(blocked)} blocked by the host, "
               f"{len(known)} already known unverified.\n")
         for owner, kind, url, why in sorted(tls):
             print(f"  TLS     {owner:28} {kind:26} {why:26} {url}")

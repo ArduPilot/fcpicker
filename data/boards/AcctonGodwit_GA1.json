@@ -47,7 +47,7 @@
     },
     "ethernet": true,
     "sdcard": true,
-    "sbus_out": false,
+    "sbus_out": true,
     "iomcu": true,
     "bdshot": true,
     "adc_inputs": 7,
@@ -212,6 +212,13 @@
       "chip_display": "ICM42688"
     },
     {
+      "chip": "LSM6DSV",
+      "bus": "SPI:lsm6dsv",
+      "variant": null,
+      "slot": "SPI2/CS:SP2_CS1",
+      "chip_display": "LSM6DSV"
+    },
+    {
       "chip": "BMI088",
       "bus": "SPI:bmi088_a",
       "variant": null,
@@ -224,6 +231,13 @@
       "variant": null,
       "slot": "SPI1/CS:SP1_CS1",
       "chip_display": "ICM42688"
+    },
+    {
+      "chip": "LSM6DSV",
+      "bus": "SPI:lsm6dsv-2",
+      "variant": null,
+      "slot": "SPI1/CS:SP1_CS1",
+      "chip_display": "LSM6DSV"
     }
   ],
   "baros": [

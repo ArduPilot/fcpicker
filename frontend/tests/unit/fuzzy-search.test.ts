@@ -115,4 +115,25 @@ describe("filter URL round-trip", () => {
     expect(back.query).toBe("cube");
     expect(back.mcus).toEqual([]);
   });
+
+  it.each([
+    [null, ""],
+    [[], "manufacturers="],
+    [[""], "manufacturers=%7E"],
+    [["", "matek"], "manufacturers=%7E%2Cmatek"],
+    [["matek"], "manufacturers=matek"],
+  ] as const)("round-trips manufacturer selection %j", (manufacturers, expected) => {
+    const filters: Filters = {
+      ...DEFAULTS,
+      manufacturers: manufacturers === null ? null : [...manufacturers],
+    };
+    const params = filtersToParams(filters);
+    expect(params.toString()).toBe(expected);
+    expect(filtersFromParams(params).manufacturers).toEqual(filters.manufacturers);
+  });
+
+  it("continues to read previously shared manufacturer URLs", () => {
+    expect(filtersFromParams(new URLSearchParams("manufacturers=matek%2Cholybro")).manufacturers)
+      .toEqual(["matek", "holybro"]);
+  });
 });

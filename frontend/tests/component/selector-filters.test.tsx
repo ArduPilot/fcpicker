@@ -12,7 +12,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useRoutes } from "react-router-dom";
 import { routes } from "../../src/routes-config";
-import { primeAll } from "../helpers";
+import { primeAll, allBoards, defaultVisibleBoards } from "../helpers";
 
 // A plain MemoryRouter rather than createMemoryRouter: filters now live in
 // the query string, and the data router's setSearchParams does not actually
@@ -46,12 +46,12 @@ describe("Selector filtering", () => {
     primeAll();
   });
 
-  it("shows the whole catalog with no filters applied", () => {
+  it("shows the whole catalog except discontinued boards with no filters applied", () => {
     renderApp();
-    const total = Number(
-      screen.getByText(/of \d+ ArduPilot-supported boards/i).textContent!.match(/of (\d+)/)![1],
-    );
-    expect(visibleCount()).toBe(total);
+    // "N of M": M is the full catalog, N what matches. They differ by exactly
+    // the discontinued boards, which DEFAULTS hides.
+    expect(totalCount()).toBe(allBoards().length);
+    expect(visibleCount()).toBe(defaultVisibleBoards().length);
   });
 
   it("keeps two MCU families selected at once when clicked in quick succession", async () => {
@@ -108,5 +108,24 @@ describe("Selector filtering", () => {
 
     await user.click(toggle);
     await waitFor(() => expect(visibleCount()).toBe(claimed));
+  });
+
+  it("keeps None and Unknown manufacturer selections through URL navigation", async () => {
+    const user = userEvent.setup();
+    renderApp();
+
+    await user.click(screen.getByRole("button", { name: /All manufacturers/ }));
+    await user.click(screen.getByRole("button", { name: "None" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /None selected/ })).toBeInTheDocument();
+      expect(visibleCount()).toBe(0);
+    });
+
+    await user.click(screen.getByRole("checkbox", { name: /Unknown/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Unknown" })).toBeInTheDocument();
+      expect(visibleCount()).toBeGreaterThan(0);
+      expect(visibleCount()).toBeLessThan(totalCount());
+    });
   });
 });
